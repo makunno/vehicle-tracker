@@ -1,10 +1,13 @@
 import os
 from flask import Flask, request, jsonify, send_from_directory
 import sqlite3
+import openpyxl
+from io import BytesIO
 
 app = Flask(__name__)
 UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), '..', 'uploads')
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max upload
 
 def get_db():
     conn = sqlite3.connect(os.path.join(os.path.dirname(__file__), '..', 'data.db'))
@@ -112,6 +115,20 @@ def index():
                 <button type="submit">Add Entry</button>
             </form>
         </div>
+        <div class="card">
+            <h2 style="margin-top: 0;">Bulk Upload from Excel</h2>
+            <p style="color: #a3b1c1; font-size: 13px; margin-bottom: 12px;">Upload an Excel file (.xlsx or .xls) with columns: S. NO., VEHICLE NO., NAME OF DRIVER, VEHICLE TYPE, ROUTE, IN TIME, OUT TIME, RTO, NO. OF PKTS, GATE PASS NO., MPC STAFF</p>
+            <form id="bulk-upload-form" class="form">
+                <div class="form-group" style="grid-column: 1 / -1;">
+                    <label>Excel File</label>
+                    <input type="file" id="excel-file" accept=".xlsx,.xls" required>
+                </div>
+                <div class="form-group" style="grid-column: 1 / -1;">
+                    <button type="submit">Upload & Import</button>
+                </div>
+            </form>
+            <div id="upload-progress" style="margin-top: 10px; font-size: 13px; color: #a3b1c1;"></div>
+        </div>
         <div class="notice" id="notice"></div>
         <div class="error" id="error" role="alert"></div>
     </div>
@@ -193,6 +210,46 @@ def index():
                 } else { showError('Error: ' + (data.error || 'Unknown error')); }
             } catch (e) { showError('Request failed: ' + e.message); }
         }
+        async function bulkUpload(e) {
+            e.preventDefault();
+            const fileInput = document.getElementById('excel-file');
+            if (!fileInput.files.length) { showError('Please select an Excel file'); return; }
+            
+            const progressDiv = document.getElementById('upload-progress');
+            progressDiv.textContent = 'Uploading and processing...';
+            progressDiv.style.color = '#6366f1';
+            
+            const formData = new FormData();
+            formData.append('file', fileInput.files[0]);
+            
+            try {
+                const resp = await fetch('/bulk_upload', {
+                    method: 'POST',
+                    body: formData
+                });
+                const data = await resp.json();
+                if (data.status === 'completed') {
+                    progressDiv.textContent = `Imported ${data.inserted} records successfully.`;
+                    progressDiv.style.color = '#10b980';
+                    if (data.errors.length > 0) {
+                        progressDiv.textContent += ` ${data.errors.length} errors occurred.`;
+                        console.warn('Bulk upload errors:', data.errors);
+                    }
+                    fileInput.value = '';
+                    loadDashboard();
+                    showNotice(`Bulk import completed: ${data.inserted} records added`);
+                } else {
+                    progressDiv.textContent = 'Error: ' + (data.error || 'Upload failed');
+                    progressDiv.style.color = '#f87171';
+                    showError('Bulk upload failed: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) {
+                progressDiv.textContent = 'Error: ' + e.message;
+                progressDiv.style.color = '#f87171';
+                showError('Upload failed: ' + e.message);
+            }
+        }
+        document.getElementById('bulk-upload-form').addEventListener('submit', bulkUpload);
         function showNotice(msg) { const n = document.getElementById('notice'); n.style.display = 'block'; n.textContent = msg; setTimeout(() => n.style.display = 'none', 5000); }
         function showError(msg) { const e = document.getElementById('error'); e.style.display = 'block'; e.textContent = msg; }
         hideNotice = () => document.getElementById('notice').style.display = 'none';
@@ -225,6 +282,75 @@ def add_data():
         conn.commit()
     finally: conn.close()
     return jsonify({'status': 'added'})
+
+@app.route('/bulk_upload', methods=['POST'])
+def bulk_upload():
+    if 'file' not in request.files:
+        return jsonify({'error': 'No file uploaded'}), 400
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({'error': 'No file selected'}), 400
+    if not file.filename.endswith(('.xlsx', '.xls')):
+        return jsonify({'error': 'Only Excel files (.xlsx, .xls) are allowed'}), 400
+    
+    try:
+        workbook = openpyxl.load_workbook(BytesIO(file.read()))
+        sheet = workbook.active
+        
+        # Expected columns: S. NO., VEHICLE NO., NAME OF DRIVER, VEHICLE TYPE, ROUTE, IN TIME, OUT TIME, RTO, NO. OF PKTS, GATE PASS NO., MPC STAFF
+        # We'll skip the header row (row 1)
+        conn, c = get_db()
+        inserted = 0
+        errors = []
+        
+        for row_idx, row in enumerate(sheet.iter_rows(min_row=2, values_only=True), start=2):
+            if not row or not any(row):
+                continue
+            try:
+                # Unpack row data based on Excel structure
+                s_no, vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, packets, gate_pass, mpc_staff = row
+                
+                if not vehicle_no:
+                    errors.append(f'Row {row_idx}: Missing vehicle number')
+                    continue
+                
+                # Convert data types
+                vehicle_no = str(vehicle_no).strip()
+                driver_name = str(driver_name).strip() if driver_name else ''
+                vehicle_type = str(vehicle_type).strip() if vehicle_type else ''
+                route = str(route).strip() if route else ''
+                in_time = str(in_time).strip() if in_time else ''
+                out_time = str(out_time).strip() if out_time else ''
+                rto = str(rto).strip() if rto else ''
+                gate_pass = str(gate_pass).strip() if gate_pass else ''
+                mpc_staff = str(mpc_staff).strip() if mpc_staff else ''
+                
+                # Handle packet count - could be int, float, or string
+                try:
+                    packets = int(float(packets)) if packets is not None else 0
+                except (ValueError, TypeError):
+                    packets = 0
+                
+                # Use today's date as entry_date (can be overridden if Excel has date column)
+                from datetime import date
+                entry_date = date.today().isoformat()
+                
+                c.execute('INSERT INTO entries (vehicle_no, entry_date, packet_count, photo_filename, driver_name, vehicle_type, route, in_time, out_time, rto, gate_pass_no, mpc_staff) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                          (vehicle_no, entry_date, packets, None, driver_name, vehicle_type, route, in_time, out_time, rto, gate_pass, mpc_staff))
+                inserted += 1
+            except Exception as e:
+                errors.append(f'Row {row_idx}: {str(e)}')
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({
+            'status': 'completed',
+            'inserted': inserted,
+            'errors': errors
+        })
+    except Exception as e:
+        return jsonify({'error': f'Failed to process Excel file: {str(e)}'}), 500
 
 @app.route('/stats')
 def stats():
