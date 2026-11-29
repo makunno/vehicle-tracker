@@ -226,7 +226,7 @@ def stats():
     c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries GROUP BY vehicle_no, entry_date')
     rows = c.fetchall()
     conn.close()
-    return jsonify([{'vehicle_no': row[0], 'driver_name': row[1], 'vehicle_type': row[2], 'route': row[3], 'in_time': row[4], 'out_time': row[5], 'rto': row[6], 'total_packets': row[7], 'gate_pass_no': row[8], 'mpc_staff': row[9], 'date': row[10]} for r in rows])
+    return jsonify([{'vehicle_no': r[0], 'driver_name': r[1], 'vehicle_type': r[2], 'route': r[3], 'in_time': r[4], 'out_time': r[5], 'rto': r[6], 'total_packets': r[7], 'gate_pass_no': r[8], 'mpc_staff': r[9], 'date': r[10]} for r in rows])
 
 @app.route('/search')
 def search():
@@ -236,7 +236,7 @@ def search():
     c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries WHERE vehicle_no LIKE ? GROUP BY vehicle_no, entry_date', ('%' + vid + '%',))
     rows = c.fetchall()
     conn.close()
-    return jsonify([{'vehicle_no': row[0], 'driver_name': row[1], 'vehicle_type': row[2], 'route': row[3], 'in_time': row[4], 'out_time': row[5], 'rto': row[6], 'total_packets': row[7], 'gate_pass_no': row[8], 'mpc_staff': row[9], 'date': row[10]} for r in rows])
+    return jsonify([{'vehicle_no': r[0], 'driver_name': r[1], 'vehicle_type': r[2], 'route': r[3], 'in_time': r[4], 'out_time': r[5], 'rto': r[6], 'total_packets': r[7], 'gate_pass_no': r[8], 'mpc_staff': r[9], 'date': r[10]} for r in rows])
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000)
