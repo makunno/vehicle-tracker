@@ -76,6 +76,7 @@ def index():
             <h2 style="margin-top: 0;">Search Vehicles</h2>
             <div class="search-group">
                 <input type="text" id="search-vehicle" placeholder="Search vehicle ID..." oninput="searchVehicles()">
+                <input type="date" id="filter-date" onchange="searchVehicles()">
                 <button class="btn-search" onclick="searchVehicles()">Search</button>
                 <button onclick="loadDashboard()" style="padding: 10px 20px; background: #334155; color: white; border: none; border-radius: 6px; cursor: pointer;">Clear</button>
             </div>
@@ -118,8 +119,10 @@ def index():
     <script>
         document.getElementById('entry-date').value = new Date().toISOString().split('T')[0];
         async function loadDashboard() {
+            const dateFilter = document.getElementById('filter-date').value;
             try {
-                const statsResp = await fetch('/stats');
+                const url = dateFilter ? '/stats?date=' + encodeURIComponent(dateFilter) : '/stats';
+                const statsResp = await fetch(url);
                 const stats = await statsResp.json();
                 const totalVehicles = stats.length;
                 const totalPackets = stats.reduce((s, v) => s + v.total_packets, 0);
@@ -139,9 +142,12 @@ def index():
         }
         async function searchVehicles() {
             const searchTerm = document.getElementById('search-vehicle').value.trim();
-            if (!searchTerm) { loadDashboard(); return; }
+            const dateFilter = document.getElementById('filter-date').value;
+            if (!searchTerm && !dateFilter) { loadDashboard(); return; }
             try {
-                const resp = await fetch('/search?vehicle_no=' + encodeURIComponent(searchTerm));
+                let url = '/search?vehicle_no=' + encodeURIComponent(searchTerm);
+                if (dateFilter) url += '&date=' + encodeURIComponent(dateFilter);
+                const resp = await fetch(url);
                 const results = await resp.json();
                 const tbody = document.getElementById('vehicle-table');
                 tbody.innerHTML = '';
@@ -222,8 +228,12 @@ def add_data():
 
 @app.route('/stats')
 def stats():
+    date_filter = request.args.get('date')
     conn, c = get_db()
-    c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries GROUP BY vehicle_no, entry_date')
+    if date_filter:
+        c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries WHERE entry_date = ? GROUP BY vehicle_no, entry_date', (date_filter,))
+    else:
+        c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries GROUP BY vehicle_no, entry_date')
     rows = c.fetchall()
     conn.close()
     return jsonify([{'vehicle_no': r[0], 'driver_name': r[1], 'vehicle_type': r[2], 'route': r[3], 'in_time': r[4], 'out_time': r[5], 'rto': r[6], 'total_packets': r[7], 'gate_pass_no': r[8], 'mpc_staff': r[9], 'date': r[10]} for r in rows])
@@ -231,9 +241,13 @@ def stats():
 @app.route('/search')
 def search():
     vid = request.args.get('vehicle_no')
+    date_filter = request.args.get('date')
     if not vid: return jsonify([])
     conn, c = get_db()
-    c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries WHERE vehicle_no LIKE ? GROUP BY vehicle_no, entry_date', ('%' + vid + '%',))
+    if date_filter:
+        c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries WHERE vehicle_no LIKE ? AND entry_date = ? GROUP BY vehicle_no, entry_date', ('%' + vid + '%', date_filter))
+    else:
+        c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries WHERE vehicle_no LIKE ? GROUP BY vehicle_no, entry_date', ('%' + vid + '%',))
     rows = c.fetchall()
     conn.close()
     return jsonify([{'vehicle_no': r[0], 'driver_name': r[1], 'vehicle_type': r[2], 'route': r[3], 'in_time': r[4], 'out_time': r[5], 'rto': r[6], 'total_packets': r[7], 'gate_pass_no': r[8], 'mpc_staff': r[9], 'date': r[10]} for r in rows])
