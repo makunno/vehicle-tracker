@@ -3,6 +3,7 @@ from flask import Flask, request, jsonify, send_from_directory
 import sqlite3
 import openpyxl
 from io import BytesIO
+from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), '..', 'uploads')
@@ -34,6 +35,13 @@ def init_db():
             mpc_staff TEXT
         )
     ''')
+    # Ensure new columns exist on databases created with an older schema
+    for column, coltype in [('photo_filename', 'TEXT'), ('route', 'TEXT')]:
+        try:
+            c.execute(f'ALTER TABLE entries ADD COLUMN {column} {coltype}')
+        except sqlite3.OperationalError:
+            # column already exists
+            pass
     conn.commit()
     conn.close()
 
@@ -67,6 +75,11 @@ def index():
             .search-input {flex: 1; padding: 10px; background: #0f3460; border: 1px solid #334155; color: #f1f1f1; border-radius: 6px;}
             .btn-search {padding: 10px 20px; background: #6366f1; color: white; border: none; border-radius: 6px; cursor: pointer;}
             .btn-search:hover {background: #4f46e5;}
+            .filter-bar {display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 12px 0 16px 0;}
+            .filter-bar input {padding: 8px; min-width: 150px; background: #0f3460; border: 1px solid #334155; color: #f1f1f1; border-radius: 6px;}
+            .filter-bar button {padding: 8px 16px; background: #334155; color: #fff; border: none; border-radius: 6px; cursor: pointer;}
+            .filter-bar button:hover {background: #475569;}
+            .table img {width: 42px; height: 42px; object-fit: cover; border-radius: 6px; border: 1px solid #334155; display: block; margin: 0 auto; background: #0f172a;}
             .notice {padding: 12px; background: #0e2131; border-radius: 6px; margin: 16px 0; color: #a3b1c1;}
             .error {background: #f87171; color: white; padding: 12px; border-radius: 6px; margin: 16px 0; display: none;}
             .error.show {display: block;}
@@ -79,6 +92,7 @@ def index():
             <h2 style="margin-top: 0;">Search Vehicles</h2>
             <div class="search-group">
                 <input type="text" id="search-vehicle" placeholder="Search vehicle ID..." oninput="searchVehicles()">
+                <input type="text" id="search-route" placeholder="Search route..." oninput="searchVehicles()">
                 <input type="date" id="filter-date" onchange="searchVehicles()">
                 <button class="btn-search" onclick="searchVehicles()">Search</button>
                 <button onclick="loadDashboard()" style="padding: 10px 20px; background: #334155; color: white; border: none; border-radius: 6px; cursor: pointer;">Clear</button>
@@ -93,14 +107,21 @@ def index():
         </div>
         <div class="card">
             <h2 style="margin-top: 0;">Vehicle Packet Loads</h2>
+            <div class="filter-bar">
+                <input type="text" id="filter-vehicle" placeholder="Filter Vehicle ID..." oninput="applyFilters()">
+                <input type="text" id="filter-driver" placeholder="Filter Driver..." oninput="applyFilters()">
+                <input type="text" id="filter-route" placeholder="Filter Route..." oninput="applyFilters()">
+                <input type="text" id="filter-rto" placeholder="Filter RTO..." oninput="applyFilters()">
+                <button onclick="clearFilters()">Clear Filters</button>
+            </div>
             <table class="table">
-                <thead><tr><th>Vehicle ID</th><th>Driver Name</th><th>Vehicle Type</th><th>Route</th><th>In Time</th><th>Out Time</th><th>RTO</th><th>Total Packets</th><th>Gate Pass</th><th>MPC Staff</th><th>Date</th></tr></thead>
+                <thead><tr><th>Vehicle ID</th><th>Driver Name</th><th>Vehicle Type</th><th>Route</th><th>In Time</th><th>Out Time</th><th>RTO</th><th>Total Packets</th><th>Gate Pass</th><th>MPC Staff</th><th>Date</th><th>Photo</th></tr></thead>
                 <tbody id="vehicle-table"></tbody>
             </table>
         </div>
         <div class="card">
             <h2 style="margin-top: 0;">Add New Data Point</h2>
-            <form id="add-data-form" class="form">
+            <form id="add-data-form" class="form" enctype="multipart/form-data">
                 <div class="form-group"><label>Vehicle ID</label><input id="vehicle-no" type="text" placeholder="e.g. HR55AU9547" required></div>
                 <div class="form-group"><label>Driver Name</label><input id="driver-name" type="text" placeholder="Driver Name"></div>
                 <div class="form-group"><label>Vehicle Type</label><input id="vehicle-type" type="text" placeholder="Vehicle Type"></div>
@@ -112,6 +133,7 @@ def index():
                 <div class="form-group"><label>Gate Pass No.</label><input id="gate-pass" type="text" placeholder="Gate Pass No."></div>
                 <div class="form-group"><label>MPC Staff</label><input id="mpc-staff" type="text" placeholder="MPC Staff"></div>
                 <div class="form-group"><label>Date (YYYY-MM-DD)</label><input id="entry-date" type="date" required></div>
+                <div class="form-group"><label>Vehicle Photo</label><input id="vehicle-photo" type="file" accept="image/*"></div>
                 <button type="submit">Add Entry</button>
             </form>
         </div>
@@ -135,50 +157,76 @@ def index():
 
     <script>
         document.getElementById('entry-date').value = new Date().toISOString().split('T')[0];
+        let allStats = [];
         async function loadDashboard() {
             const dateFilter = document.getElementById('filter-date').value;
             try {
                 const url = dateFilter ? '/stats?date=' + encodeURIComponent(dateFilter) : '/stats';
                 const statsResp = await fetch(url);
                 const stats = await statsResp.json();
-                const totalVehicles = stats.length;
-                const totalPackets = stats.reduce((s, v) => s + v.total_packets, 0);
-                document.getElementById('total-vehicles').textContent = totalVehicles;
-                document.getElementById('total-packets').textContent = totalPackets.toLocaleString();
-                document.getElementById('total-entries').textContent = totalVehicles;
-                const tbody = document.getElementById('vehicle-table');
-                tbody.innerHTML = '';
-                stats.sort((a, b) => b.total_packets - a.total_packets).forEach(v => {
-                    const tr = document.createElement('tr');
-                    tr.innerHTML = '<td>' + v.vehicle_no + '</td><td>' + (v.driver_name || '-') + '</td><td>' + (v.vehicle_type || '-') + '</td><td>' + (v.route || '-') + '</td><td>' + (v.in_time || '-') + '</td><td>' + (v.out_time || '-') + '</td><td>' + (v.rto || '-') + '</td><td>' + v.total_packets + '</td><td>' + (v.gate_pass_no || '-') + '</td><td>' + (v.mpc_staff || '-') + '</td><td>' + (v.entry_date || '-') + '</td>';
-                    tbody.appendChild(tr);
-                });
+                allStats = stats;
+                applyFilters();
                 if (stats.length === 0) showNotice('No vehicle data yet. Add your first entry above!');
                 else hideNotice();
             } catch (e) { console.error(e); showError('Failed to load data: ' + e.message); }
         }
         async function searchVehicles() {
             const searchTerm = document.getElementById('search-vehicle').value.trim();
+            const routeTerm = document.getElementById('search-route').value.trim();
             const dateFilter = document.getElementById('filter-date').value;
-            if (!searchTerm && !dateFilter) { loadDashboard(); return; }
+            if (!searchTerm && !routeTerm) { loadDashboard(); return; }
             try {
-                let url = '/search?vehicle_no=' + encodeURIComponent(searchTerm);
+                let url = '/search?vehicle_no=' + encodeURIComponent(searchTerm) + '&route=' + encodeURIComponent(routeTerm);
                 if (dateFilter) url += '&date=' + encodeURIComponent(dateFilter);
                 const resp = await fetch(url);
                 const results = await resp.json();
-                const tbody = document.getElementById('vehicle-table');
-                tbody.innerHTML = '';
-                if (results.length === 0) tbody.innerHTML = '<tr><td colspan="11" style="text-align:center; color:#a3b1c1;">No vehicles found</td></tr>';
-                else results.forEach(v => {
-                    const tr = document.createElement('tr');
-                    tr.innerHTML = '<td>' + v.vehicle_no + '</td><td>' + (v.driver_name || '-') + '</td><td>' + (v.vehicle_type || '-') + '</td><td>' + (v.route || '-') + '</td><td>' + (v.in_time || '-') + '</td><td>' + (v.out_time || '-') + '</td><td>' + (v.rto || '-') + '</td><td>' + v.total_packets + '</td><td>' + (v.gate_pass_no || '-') + '</td><td>' + (v.mpc_staff || '-') + '</td><td>' + (v.entry_date || '-') + '</td>';
-                    tbody.appendChild(tr);
-                });
+                allStats = results;
+                applyFilters();
                 document.getElementById('total-vehicles').textContent = results.length;
                 const totalPackets = results.reduce((s, v) => s + v.total_packets, 0);
                 document.getElementById('total-packets').textContent = totalPackets.toLocaleString();
                 document.getElementById('total-entries').textContent = results.length;
             } catch (e) { console.error(e); showError('Search failed: ' + e.message); }
+        }
+
+        function renderTable(data) {
+            const tbody = document.getElementById('vehicle-table');
+            tbody.innerHTML = '';
+            if (data.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="12" style="text-align:center; color:#a3b1c1;">No vehicles found</td></tr>';
+            } else {
+                data.forEach(v => {
+                    const photo = v.photo_filename
+                        ? '<img src="/uploads/' + encodeURIComponent(v.photo_filename) + '" alt="photo" title="Photo for ' + v.vehicle_no + '">'
+                        : '<span style="color:#64748b;">-</span>';
+                    const tr = document.createElement('tr');
+                    tr.innerHTML = '<td>' + v.vehicle_no + '</td><td>' + (v.driver_name || '-') + '</td><td>' + (v.vehicle_type || '-') + '</td><td>' + (v.route || '-') + '</td><td>' + (v.in_time || '-') + '</td><td>' + (v.out_time || '-') + '</td><td>' + (v.rto || '-') + '</td><td>' + v.total_packets + '</td><td>' + (v.gate_pass_no || '-') + '</td><td>' + (v.mpc_staff || '-') + '</td><td>' + (v.entry_date || '-') + '</td><td>' + photo + '</td>';
+                    tbody.appendChild(tr);
+                });
+            }
+            document.getElementById('total-vehicles').textContent = data.length;
+            const totalPackets = data.reduce((s, v) => s + v.total_packets, 0);
+            document.getElementById('total-packets').textContent = totalPackets.toLocaleString();
+            document.getElementById('total-entries').textContent = data.length;
+        }
+
+        function applyFilters() {
+            const g = function(id) { return document.getElementById(id).value.trim().toLowerCase(); };
+            const filtered = allStats.filter(function(v) {
+                var contains = function(val, txt) { return !txt || String(val || '').toLowerCase().indexOf(txt) !== -1; };
+                return contains(v.vehicle_no, g('filter-vehicle'))
+                    && contains(v.driver_name, g('filter-driver'))
+                    && contains(v.route, g('filter-route'))
+                    && contains(v.rto, g('filter-rto'));
+            });
+            renderTable(filtered);
+        }
+
+        function clearFilters() {
+            ['filter-vehicle','filter-driver','filter-route','filter-rto','search-vehicle','search-route','filter-date'].forEach(function(id){
+                var el = document.getElementById(id); if (el) el.value = '';
+            });
+            loadDashboard();
         }
         async function addEntry(e) {
             e.preventDefault();
@@ -187,10 +235,24 @@ def index():
             const date = document.getElementById('entry-date').value;
             if (!vehicleId) { showError('Please enter a Vehicle ID'); return; }
             try {
+                let photoFilename = '';
+                const photoInput = document.getElementById('vehicle-photo');
+                if (photoInput.files.length) {
+                    const formData = new FormData();
+                    formData.append('file', photoInput.files[0]);
+                    const uploadResp = await fetch('/upload', { method: 'POST', body: formData });
+                    if (!uploadResp.ok) {
+                        const err = await uploadResp.json();
+                        throw new Error('Photo upload failed: ' + (err.error || 'unknown'));
+                    }
+                    const uploadData = await uploadResp.json();
+                    photoFilename = uploadData.filename;
+                }
                 const resp = await fetch('/add_data', {
                     method: 'POST', headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({
-                        vehicle_no: vid, entry_date: date, packet_count: parseInt(pkts) || 0,
+                        vehicle_no: vehicleId, entry_date: date, packet_count: parseInt(pkts) || 0,
+                        photo_filename: photoFilename,
                         driver_name: document.getElementById('driver-name').value,
                         vehicle_type: document.getElementById('vehicle-type').value,
                         route: document.getElementById('route').value,
@@ -266,6 +328,25 @@ def uploaded_file(filename):
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in {'png', 'jpg', 'jpeg', 'gif'}
 
+@app.route('/upload', methods=['POST'])
+def upload_file():
+    if 'file' not in request.files:
+        return jsonify({'error': 'No file part'}), 400
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({'error': 'No selected file'}), 400
+    if not file or not allowed_file(file.filename):
+        return jsonify({'error': 'Only image files (png, jpg, jpeg, gif) are allowed'}), 400
+    filename = secure_filename(file.filename)
+    # Avoid overwriting an existing file with the same name
+    base, ext = os.path.splitext(filename)
+    counter = 1
+    while os.path.exists(os.path.join(app.config['UPLOAD_FOLDER'], filename)):
+        filename = f"{base}_{counter}{ext}"
+        counter += 1
+    file.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
+    return jsonify({'filename': filename})
+
 @app.route('/add_data', methods=['POST'])
 def add_data():
     data = request.get_json()
@@ -275,7 +356,7 @@ def add_data():
     conn, c = get_db()
     try:
         c.execute('INSERT INTO entries (vehicle_no, entry_date, packet_count, photo_filename, driver_name, vehicle_type, route, in_time, out_time, rto, gate_pass_no, mpc_staff) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                  (vehicle_no, data.get('entry_date') or '', data.get('packet_count') or 0, None,
+                  (vehicle_no, data.get('entry_date') or '', data.get('packet_count') or 0, data.get('photo_filename'),
                    data.get('driver_name'), data.get('vehicle_type'), data.get('route'),
                    data.get('in_time'), data.get('out_time'), data.get('rto'),
                    data.get('gate_pass_no'), data.get('mpc_staff')))
@@ -357,26 +438,56 @@ def stats():
     date_filter = request.args.get('date')
     conn, c = get_db()
     if date_filter:
-        c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries WHERE entry_date = ? GROUP BY vehicle_no, entry_date', (date_filter,))
+        c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date, photo_filename FROM entries WHERE entry_date = ? GROUP BY vehicle_no, entry_date', (date_filter,))
     else:
-        c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries GROUP BY vehicle_no, entry_date')
+        c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date, photo_filename FROM entries GROUP BY vehicle_no, entry_date')
     rows = c.fetchall()
     conn.close()
-    return jsonify([{'vehicle_no': r[0], 'driver_name': r[1], 'vehicle_type': r[2], 'route': r[3], 'in_time': r[4], 'out_time': r[5], 'rto': r[6], 'total_packets': r[7], 'gate_pass_no': r[8], 'mpc_staff': r[9], 'date': r[10]} for r in rows])
+    return jsonify([{'vehicle_no': r[0], 'driver_name': r[1], 'vehicle_type': r[2], 'route': r[3], 'in_time': r[4], 'out_time': r[5], 'rto': r[6], 'total_packets': r[7], 'gate_pass_no': r[8], 'mpc_staff': r[9], 'date': r[10], 'photo_filename': r[11]} for r in rows])
 
 @app.route('/search')
 def search():
     vid = request.args.get('vehicle_no')
+    route = request.args.get('route')
     date_filter = request.args.get('date')
-    if not vid: return jsonify([])
+    if not vid and not route:
+        return jsonify([])
     conn, c = get_db()
+    conditions = []
+    params = []
+    if vid:
+        conditions.append('vehicle_no LIKE ?')
+        params.append('%' + vid + '%')
+    if route:
+        conditions.append('route LIKE ?')
+        params.append('%' + route + '%')
     if date_filter:
-        c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries WHERE vehicle_no LIKE ? AND entry_date = ? GROUP BY vehicle_no, entry_date', ('%' + vid + '%', date_filter))
-    else:
-        c.execute('SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto, SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date FROM entries WHERE vehicle_no LIKE ? GROUP BY vehicle_no, entry_date', ('%' + vid + '%',))
+        conditions.append('entry_date = ?')
+        params.append(date_filter)
+    where = ' AND '.join(conditions)
+    c.execute(f'''
+        SELECT vehicle_no, driver_name, vehicle_type, route, in_time, out_time, rto,
+               SUM(packet_count) as total_packets, gate_pass_no, mpc_staff, entry_date,
+               photo_filename
+        FROM entries WHERE {where}
+        GROUP BY vehicle_no, entry_date
+    ''', params)
     rows = c.fetchall()
     conn.close()
-    return jsonify([{'vehicle_no': r[0], 'driver_name': r[1], 'vehicle_type': r[2], 'route': r[3], 'in_time': r[4], 'out_time': r[5], 'rto': r[6], 'total_packets': r[7], 'gate_pass_no': r[8], 'mpc_staff': r[9], 'date': r[10]} for r in rows])
+    return jsonify([{'vehicle_no': r[0], 'driver_name': r[1], 'vehicle_type': r[2], 'route': r[3],
+                     'in_time': r[4], 'out_time': r[5], 'rto': r[6], 'total_packets': r[7],
+                     'gate_pass_no': r[8], 'mpc_staff': r[9], 'date': r[10],
+                     'photo_filename': r[11]} for r in rows])
+
+@app.route('/filter_options')
+def filter_options():
+    conn, c = get_db()
+    opts = {}
+    for col in ['vehicle_no', 'driver_name', 'route', 'vehicle_type', 'rto', 'entry_date']:
+        c.execute(f'SELECT DISTINCT {col} FROM entries WHERE {col} IS NOT NULL AND {col} != "" ORDER BY {col}')
+        opts[col] = [r[0] for r in c.fetchall()]
+    conn.close()
+    return jsonify(opts)
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000)
