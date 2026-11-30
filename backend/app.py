@@ -89,13 +89,18 @@ def index():
     <div class="container">
         <h1>Vehicle Packet Tracker</h1>
         <div class="card">
-            <h2 style="margin-top: 0;">Search Vehicles</h2>
+            <h2 style="margin-top: 0;">View Records by Date</h2>
+            <p style="color: #a3b1c1; font-size: 13px; margin: 0 0 10px 0;">Pick a date to see only that day's vehicle data.</p>
             <div class="search-group">
+                <label style="font-size:12px; color:#a3b1c1;">Date:</label>
+                <input type="date" id="filter-date" onchange="loadDateData()">
+                <button class="btn-search" onclick="loadDateData()">Load Date</button>
+                <button onclick="clearDate()" style="padding: 10px 20px; background: #334155; color: white; border: none; border-radius: 6px; cursor: pointer;">Clear</button>
+            </div>
+            <div class="search-group" style="margin-top: 10px;">
                 <input type="text" id="search-vehicle" placeholder="Search vehicle ID..." oninput="searchVehicles()">
                 <input type="text" id="search-route" placeholder="Search route..." oninput="searchVehicles()">
-                <input type="date" id="filter-date" onchange="searchVehicles()">
                 <button class="btn-search" onclick="searchVehicles()">Search</button>
-                <button onclick="loadDashboard()" style="padding: 10px 20px; background: #334155; color: white; border: none; border-radius: 6px; cursor: pointer;">Clear</button>
             </div>
         </div>
         <div class="card" id="stats-card">
@@ -159,25 +164,44 @@ def index():
         document.getElementById('entry-date').value = new Date().toISOString().split('T')[0];
         let allStats = [];
         async function loadDashboard() {
+            // Start empty: user must pick a date to see records
+            const tbody = document.getElementById('vehicle-table');
+            tbody.innerHTML = '<tr><td colspan="12" style="text-align:center; color:#a3b1c1;">Please select a date above to view records.</td></tr>';
+            document.getElementById('total-vehicles').textContent = 0;
+            document.getElementById('total-packets').textContent = 0;
+            document.getElementById('total-entries').textContent = 0;
+            allStats = [];
+            hideNotice();
+        }
+
+        async function loadDateData() {
             const dateFilter = document.getElementById('filter-date').value;
+            if (!dateFilter) { showError('Please select a date'); return; }
             try {
-                const url = dateFilter ? '/stats?date=' + encodeURIComponent(dateFilter) : '/stats';
+                const url = '/stats?date=' + encodeURIComponent(dateFilter);
                 const statsResp = await fetch(url);
                 const stats = await statsResp.json();
                 allStats = stats;
                 applyFilters();
-                if (stats.length === 0) showNotice('No vehicle data yet. Add your first entry above!');
+                if (stats.length === 0) showNotice('No records found for ' + dateFilter);
                 else hideNotice();
             } catch (e) { console.error(e); showError('Failed to load data: ' + e.message); }
+        }
+
+        function clearDate() {
+            document.getElementById('filter-date').value = '';
+            document.getElementById('search-vehicle').value = '';
+            document.getElementById('search-route').value = '';
+            loadDashboard();
         }
         async function searchVehicles() {
             const searchTerm = document.getElementById('search-vehicle').value.trim();
             const routeTerm = document.getElementById('search-route').value.trim();
             const dateFilter = document.getElementById('filter-date').value;
-            if (!searchTerm && !routeTerm) { loadDashboard(); return; }
+            if (!dateFilter) { showError('Please select a date first'); return; }
+            if (!searchTerm && !routeTerm) { loadDateData(); return; }
             try {
-                let url = '/search?vehicle_no=' + encodeURIComponent(searchTerm) + '&route=' + encodeURIComponent(routeTerm);
-                if (dateFilter) url += '&date=' + encodeURIComponent(dateFilter);
+                let url = '/search?vehicle_no=' + encodeURIComponent(searchTerm) + '&route=' + encodeURIComponent(routeTerm) + '&date=' + encodeURIComponent(dateFilter);
                 const resp = await fetch(url);
                 const results = await resp.json();
                 allStats = results;
